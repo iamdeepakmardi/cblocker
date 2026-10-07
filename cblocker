@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""
+cblocker - Native Website Blocker CLI & TUI entrypoint
+"""
+
+import sys
+import os
+from pathlib import Path
+
+# Add project directory to python path
+current_dir = Path(__file__).resolve().parent
+sys.path.insert(0, str(current_dir))
+
+from client import CBlockerClient
+
+
+def print_status(client: CBlockerClient):
+    resp = client.get_status()
+    if resp.get("status") != "ok":
+        print(f"Error communicating with daemon: {resp.get('message', 'Unknown error')}")
+        print("Hint: Is the cblocker service running? (sudo systemctl status cblocker)")
+        return
+
+    data = resp.get("data", {})
+    active = data.get("active", False)
+    rem = data.get("remaining_seconds", 0.0)
+    allowlist = data.get("allowlist", [])
+
+    print("\n" + "=" * 50)
+    print("           CBLOCKER STATUS REPORT")
+    print("=" * 50)
+    if active:
+        days = int(rem // 86400)
+        hours = int((rem % 86400) // 3600)
+        mins = int((rem % 3600) // 60)
+        print(f"Status:       \033[1;32mACTIVE\033[0m (Blocking all except allowlist)")
+        print(f"Remaining:    {days}d {hours}h {mins}m ({rem:.0f} seconds)")
+    else:
+        print(f"Status:       \033[1;33mINACTIVE\033[0m (Standard internet access)")
+
+    print(f"\nAllowed Websites ({len(allowlist)}):")
+    for i, d in enumerate(allowlist, 1):
+        print(f"  {i}. {d}")
+    print("=" * 50 + "\n")
+
+
+def print_help():
+    help_text = """
+cblocker - Native Website Blocker for Omarchy Linux
+
+Usage:
+  cblocker                    Launch the interactive TUI dashboard
+  cblocker status             Show current session status & allowlist
+  cblocker start [days]       Start blocking session (default: 20 days)
+  cblocker stop               Stop active session & restore internet
+  cblocker add <domain>       Add a domain to the allowlist
+  cblocker remove <domain>    Remove a domain from the allowlist
+  cblocker restore            Emergency recovery: immediately restore DNS
+  cblocker daemon             Run the background daemon (used by systemd)
+
+Keyboard Shortcuts in TUI:
+  [S] Start Session   [X] Stop Session    [A] Add Domain
+  [D] Remove Domain   [R] Restore DNS     [Q] Exit TUI (keeps blocking active)
+"""
+    print(help_text.strip())
+
+
+def main():
+    if len(sys.argv) == 1:
+        if sys.stdin.isatty():
+            from tui import main as run_tui
+            run_tui()
+        else:
+            client = CBlockerClient()
+            print_status(client)
+        return
+
+    cmd = sys.argv[1].lower()
+    client = CBlockerClient()
+
+    if cmd in ("-h", "--help", "help"):
+        print_help()
+
+    elif cmd == "status":
+        print_status(client)
+
+    elif cmd == "start":
+        days = 20.0
+        if len(sys.argv) > 2:
+            try:
+                days = float(sys.argv[2])
+            except ValueError:
+                print("Error: days must be a number (e.g. 20 or 14.5)")
+                sys.exit(1)
+        res = client.start_session(days)
+        if res.get("status") == "ok":
+            print(f"\033[1;32m✓\033[0m Session started for {days:.1f} days.")
+            print("All websites except allowed domains are now blocked in the background.")
+        else:
+            print(f"\033[1;31m✗\033[0m Failed to start: {res.get('message')}")
+            sys.exit(1)
+
+    elif cmd == "stop":
+        res = client.stop_session()
+        if res.get("status") == "ok":
+            print("\033[1;32m✓\033[0m Session stopped. Full internet access restored.")
+        else:
+            print(f"\033[1;31m✗\033[0m Failed to stop: {res.get('message')}")
+            sys.exit(1)
+
+    elif cmd == "add":
+        if len(sys.argv) < 3:
+            print("Error: Please specify domain to add. Example: cblocker add github.com")
+            sys.exit(1)
+        domain = sys.argv[2]
+        res = client.add_domain(domain)
+        if res.get("status") == "ok":
+            print(f"\033[1;32m✓\033[0m {res.get('message')}")
+        else:
+            print(f"\033[1;31m✗\033[0m Failed: {res.get('message')}")
+            sys.exit(1)
+
+    elif cmd == "remove" or cmd == "rm":
+        if len(sys.argv) < 3:
+            print("Error: Please specify domain to remove. Example: cblocker remove github.com")
+            sys.exit(1)
+        domain = sys.argv[2]
+        res = client.remove_domain(domain)
+        if res.get("status") == "ok":
+            print(f"\033[1;32m✓\033[0m {res.get('message')}")
+        else:
+            print(f"\033[1;31m✗\033[0m Failed: {res.get('message')}")
+            sys.exit(1)
+
+    elif cmd in ("restore", "--restore"):
+        res = client.restore_dns()
+        if res.get("status") == "ok":
+            print("\033[1;32m✓\033[0m Emergency DNS recovery completed. Normal DNS restored.")
+        else:
+            # Fallback direct recovery if daemon unreachable
+            from daemon import NetworkManager
+            try:
+                NetworkManager.restore_dns()
+                print("\033[1;32m✓\033[0m Direct DNS restoration applied.")
+            except Exception as e:
+                print(f"\033[1;31m✗\033[0m Restore failed: {e}")
+                print("Run ./recovery.sh with sudo to force restore.")
+
+    elif cmd == "daemon":
+        from daemon import main as run_daemon
+        run_daemon()
+
+    else:
+        print(f"Unknown command: {cmd}")
+        print_help()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

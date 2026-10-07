@@ -1,0 +1,16 @@
+[Unit]
+Description=CBlocker Native Website Blocker Daemon
+After=network.target network-online.target systemd-resolved.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cblocker daemon
+ExecStopPost=/usr/local/bin/cblocker restore
+Restart=always
+RestartSec=3
+RuntimeDirectory=cblocker
+StateDirectory=cblocker
+
+[Install]
+WantedBy=multi-user.target
